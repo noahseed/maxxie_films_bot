@@ -22,6 +22,9 @@ def migrate(source, destination):
                 if target.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]:
                     raise ValueError('La destination doit être vide')
             source_tables={row[0] for row in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'telegram_inbox' in source_tables and source.execute(
+                    "SELECT 1 FROM telegram_inbox LIMIT 1").fetchone():
+                raise ValueError('Attendre que la file Telegram soit vide avant la migration')
             for table in TABLES:
                 if table not in source_tables:
                     counts[table]=0

@@ -52,7 +52,8 @@ def make_backup(database, config, code, units, destination, keep=14):
         with tempfile.TemporaryDirectory(prefix='.snapshot-', dir=destination) as scratch:
             if postgres:
                 snapshot = Path(scratch) / 'catalogue.dump'
-                command = ['pg_dump', '--format=custom', '--no-owner', '--no-acl', '--dbname', database]
+                command = ['pg_dump', '--format=custom', '--no-owner', '--no-acl',
+                           '--exclude-table-data=*.telegram_inbox', '--dbname', database]
                 if os.geteuid() == 0:
                     command = ['runuser', '-u', 'maxxie-films-bot', '--'] + command
                 with snapshot.open('wb') as stream:
@@ -70,6 +71,11 @@ def make_backup(database, config, code, units, destination, keep=14):
                 with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as source:
                     with closing(sqlite3.connect(snapshot)) as target:
                         source.backup(target, pages=128, progress=progress)
+                        if target.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='telegram_inbox'").fetchone():
+                            target.execute("DELETE FROM telegram_inbox")
+                            target.commit()
+                            # Ne pas conserver les messages effacés dans les pages libres.
+                            target.execute("VACUUM")
                         if target.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                             raise ValueError('La copie SQLite est invalide')
                 sources['data/catalogue.sqlite3'] = snapshot

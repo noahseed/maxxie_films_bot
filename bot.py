@@ -712,6 +712,24 @@ def user_ids(value):
     return ids
 
 
+def process_pending_updates(bot, store, stop):
+    while not stop.is_set():
+        update = store.claim_update()
+        if update is None:
+            return
+        try:
+            bot.handle(update)
+        except TelegramError as error:
+            # Plusieurs opérations ont pu réussir ; ne jamais rejouer à l'aveugle.
+            store.finish_update(update["update_id"])
+            LOG.warning("Traitement non rejoué, résultat potentiellement incertain (code %s).", error.code)
+            bot.technical_alert("telegram_write", f"Une opération Telegram a échoué (code {error.code}). Consulter le journal du service.")
+            if error.code == 429:
+                stop.wait(min(error.retry_after or 5, 300))
+        else:
+            store.finish_update(update["update_id"])
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     admins = user_ids(os.environ.get("ADMIN_USER_IDS", ""))
@@ -739,6 +757,12 @@ def main():
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
+    try:
+        interrupted = store.start_inbox()
+    except RuntimeError as error:
+        raise SystemExit(str(error)) from None
+    if interrupted:
+        LOG.warning("%s demande(s) interrompue(s), non rejouée(s) : vérifier Telegram.", interrupted)
     ready = False
     backoff = 2
     while not stop.is_set():
@@ -761,21 +785,13 @@ def main():
             bot.poll_ai()
             bot.poll_posters()
             bot.poll_metadata()
+            process_pending_updates(bot, store, stop)
+            if stop.is_set():
+                break
             updates = api.call("getUpdates", offset=store.offset(), timeout=1 if bot.ai_jobs or bot.poster_job or bot.synopsis_job or bot.random_jobs or bot.feature_jobs or bot.metadata_job else 30,
                                allowed_updates=["message", "callback_query", "channel_post", "edited_channel_post"])
-            for update in updates:
-                if stop.is_set():
-                    break
-                # Enregistrer avant tout effet externe pour éviter un nouvel envoi
-                # après un arrêt incertain. Un crash peut donc perdre une demande.
-                store.acknowledge(update["update_id"])
-                try:
-                    bot.handle(update)
-                except TelegramError as error:
-                    LOG.warning("Traitement non rejoué, résultat potentiellement incertain (code %s).", error.code)
-                    bot.technical_alert("telegram_write", f"Une opération Telegram a échoué (code {error.code}). Consulter le journal du service.")
-                    if error.code == 429:
-                        stop.wait(min(error.retry_after or 5, 300))
+            store.enqueue_updates(updates)
+            process_pending_updates(bot, store, stop)
             backoff = 2
         except TelegramError as error:
             if error.code in (401, 404, 409):
