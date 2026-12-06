@@ -51,6 +51,20 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(connection.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
             self.assertEqual(connection.execute('SELECT title FROM films').fetchall(), [('Matrix',)])
 
+    def test_backup_does_not_restore_pending_telegram_messages(self):
+        message = 'message-temporaire-a-ne-pas-archiver'
+        self.writer.execute('CREATE TABLE telegram_inbox (payload TEXT)')
+        self.writer.execute('INSERT INTO telegram_inbox VALUES (?)', (message,))
+        self.writer.commit()
+        with tarfile.open(self.backup()) as archive:
+            backup = archive.extractfile('data/catalogue.sqlite3').read()
+        self.assertNotIn(message.encode(), backup)
+        self.assertEqual(self.writer.execute('SELECT payload FROM telegram_inbox').fetchone()[0], message)
+        restored = self.database.parent / 'restored.sqlite3'
+        restored.write_bytes(backup)
+        with closing(sqlite3.connect(restored)) as connection:
+            self.assertEqual(connection.execute('SELECT count(*) FROM telegram_inbox').fetchone()[0], 0)
+
     def test_retention_preserves_two_most_recent_archives(self):
         first, second, third = self.backup(2), self.backup(2), self.backup(2)
         self.assertFalse(first.exists())

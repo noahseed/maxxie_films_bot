@@ -62,3 +62,23 @@ class MigrationTests(unittest.TestCase):
             self.assertTrue(store.remember_visitor(9123456789))
         finally:
             store.db.close()
+
+    def test_inbox_persists_pending_work_and_excludes_second_process(self):
+        first = Catalogue(self.dsn)
+        second = Catalogue(self.dsn)
+        try:
+            try:
+                self.assertEqual(first.start_inbox(), 0)
+                with self.assertRaises(RuntimeError):
+                    second.start_inbox()
+                first.enqueue_updates([{"update_id": 3000000001}, {"update_id": 3000000002}])
+                self.assertEqual(first.offset(), 3000000003)
+                self.assertEqual(first.claim_update(), {"update_id": 3000000001})
+            finally:
+                first.db.close()
+            self.assertEqual(second.start_inbox(), 1)
+            self.assertEqual(second.claim_update(), {"update_id": 3000000002})
+            second.finish_update(3000000002)
+            self.assertIsNone(second.claim_update())
+        finally:
+            second.db.close()

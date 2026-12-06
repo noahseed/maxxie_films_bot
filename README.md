@@ -327,6 +327,18 @@ propres au bot : ajouter les films au nouveau bot. Voir la
 Pour changer les accès : modifier `/etc/maxxie-films-bot.env`, puis redémarrer
 uniquement `maxxie-films-bot`.
 
+## Reprise après interruption
+
+Le bot enregistre le lot reçu et le curseur Telegram dans une même transaction.
+Au redémarrage, il reprend les demandes en attente de moins de 24 heures
+et supprime les autres. Une demande déjà en cours au moment de la coupure n’est pas
+renvoyée automatiquement : un envoi peut avoir réussi malgré la coupure.
+Le nombre de demandes interrompues figure dans le journal du service.
+
+La file temporaire n’est pas incluse dans les données des sauvegardes, afin
+d’éviter de rejouer des demandes anciennes lors d’une restauration. Vider la
+file avant une migration manuelle de SQLite vers PostgreSQL.
+
 ## Sauvegardes automatiques
 
 L’installation active `maxxie-films-backup.timer`. Une sauvegarde est prévue chaque

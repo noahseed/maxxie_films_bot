@@ -22,6 +22,10 @@ class Catalogue(CatalogueFeatures):
                 file_id TEXT NOT NULL, kind TEXT NOT NULL,
                 title TEXT NOT NULL, search_title TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS telegram_inbox (
+                update_id INTEGER PRIMARY KEY, payload TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                running INTEGER NOT NULL DEFAULT 0 CHECK (running IN (0, 1)));
             CREATE TABLE IF NOT EXISTS visitors (user_id INTEGER PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS ai_usage (
                 day TEXT NOT NULL, user_id INTEGER NOT NULL, requests INTEGER NOT NULL,
@@ -140,6 +144,53 @@ class Catalogue(CatalogueFeatures):
     def offset(self):
         row = self.db.execute("SELECT value FROM state WHERE key='offset'").fetchone()
         return row[0] if row else 0
+
+    def start_inbox(self):
+        # Exclure un second processus sur la base de production.
+        if isinstance(self.db, Postgres):
+            acquired = self.db.execute(
+                "SELECT pg_try_advisory_lock(?)", (804492315032414391,)
+            ).fetchone()[0]
+            if not acquired:
+                raise RuntimeError("Une autre instance traite déjà les demandes Telegram.")
+        with self.db:
+            # Un arrêt après la prise en charge peut suivre un envoi effectif.
+            # Effacer ces demandes plutôt que de rejouer leurs effets.
+            return self.db.execute("DELETE FROM telegram_inbox WHERE running=1").rowcount
+
+    def enqueue_updates(self, updates):
+        if not updates:
+            return
+        expires = int(time.time()) + 86400
+        with self.db:
+            offset = self.offset()
+            for update in updates:
+                update_id = update["update_id"]
+                if update_id >= offset:
+                    self.db.execute("""INSERT INTO telegram_inbox(update_id,payload,expires_at)
+                        VALUES(?,?,?) ON CONFLICT(update_id) DO NOTHING""",
+                        (update_id, json.dumps(update), expires))
+            # Telegram ne sera confirmé qu'au prochain getUpdates. À ce moment,
+            # la file et le curseur auront été enregistrés ensemble.
+            next_offset = max(offset, 1 + max(update["update_id"] for update in updates))
+            self.db.execute("""INSERT INTO state VALUES('offset',?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (next_offset,))
+
+    def claim_update(self):
+        with self.db:
+            self.db.execute("DELETE FROM telegram_inbox WHERE running=0 AND expires_at<=?",
+                            (int(time.time()),))
+            row = self.db.execute("""SELECT update_id,payload FROM telegram_inbox
+                WHERE running=0 ORDER BY update_id LIMIT 1""").fetchone()
+            if row is None:
+                return None
+            self.db.execute("UPDATE telegram_inbox SET running=1 WHERE update_id=?", (row[0],))
+            return json.loads(row[1])
+
+    def finish_update(self, update_id):
+        with self.db:
+            self.db.execute("DELETE FROM telegram_inbox WHERE update_id=? AND running=1",
+                            (update_id,))
 
     def remember_visitor(self, user_id):
         with self.db:
