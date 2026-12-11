@@ -1,0 +1,9 @@
+[Unit]
+Description=Vérification périodique des publications Telegram du catalogue
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

@@ -18,7 +18,7 @@ def enrich(store, provider, channel, confirmed=None):
         if old.get('checked') and not ((confirmed or {}).get(message) and not old.get('confirmed')):
             continue
         try:
-            bundle=provider.bundle(title,movie_id)
+            bundle=provider.bundle(title,movie_id,store.video_duration(channel,message))
             if bundle:
                 values=dict(bundle,checked=True)
                 if (confirmed or {}).get(message):

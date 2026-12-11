@@ -32,6 +32,43 @@ class PosterDownloadTests(unittest.TestCase):
         result['poster_path'] = '/../../config.env'
         self.assertIsNone(select_movie([result], 'Matrix', '1999'))
 
+    def test_lookup_accepts_one_exact_title_with_a_different_release_year(self):
+        client = TMDBPosters('secret', '/tmp/unused')
+        client._get = Mock(side_effect=[
+            b'{"results":[]}', b'{"results":[]}',
+            json.dumps({'results': [movie(year='2025', title='Robots Supremacy')]}).encode(),
+        ])
+        self.assertEqual(client.lookup('Robots Supremacy - 2024')['id'], 1)
+        paths = [call.args[1] for call in client._get.call_args_list]
+        self.assertIn('primary_release_year=2024', paths[0])
+        self.assertIn('&year=2024', paths[1])
+        self.assertNotIn('year=', paths[2])
+
+    def test_lookup_does_not_use_poster_availability_to_break_a_tie(self):
+        client = TMDBPosters('secret', '/tmp/unused')
+        results = [movie(), dict(movie(2), poster_path=None)]
+        client._get = Mock(return_value=json.dumps({'results': results}).encode())
+        self.assertIsNone(client.lookup('Matrix 1999', require_poster=True))
+
+    def test_adjacent_year_fallback_rejects_multiple_exact_titles(self):
+        self.assertIsNone(select_movie([movie(1, '1998'), movie(2, '2000')],
+                                       'Matrix', '1999', allow_adjacent_year=True))
+
+    def test_lookup_uses_duration_to_distinguish_same_year_homonyms(self):
+        client = TMDBPosters('secret', '/tmp/unused')
+        results = [movie(number) for number in (1, 2, 3)]
+        client._get = Mock(return_value=json.dumps({'results': results}).encode())
+        details = {1: dict(results[0], runtime=7), 2: dict(results[1], runtime=118),
+                   3: dict(results[2], runtime=0)}
+        client.details = Mock(side_effect=details.__getitem__)
+        self.assertEqual(client.lookup('Matrix 1999', duration=7206)['id'], 2)
+
+        details[1]['runtime'] = 122
+        self.assertIsNone(client.lookup('Matrix 1999', duration=7206))
+        client.details.reset_mock()
+        self.assertIsNone(client.lookup('Matrix 1999'))
+        client.details.assert_not_called()
+
     def test_jpeg_is_downloaded_to_private_cache_and_reused(self):
         with tempfile.TemporaryDirectory() as directory:
             client = TMDBPosters('secret', directory)
@@ -96,6 +133,13 @@ class PosterQueueTests(unittest.TestCase):
         self.assertEqual(self.status(), 'covered')
         self.store.queue_posters(-100123)
         self.assertIsNone(self.store.next_poster(-100123))
+
+    def test_cover_lookup_receives_the_telegram_video_duration(self):
+        self.store.remember_video(-100123, {'message_id': 50,
+            'video': {'file_id': 'f', 'duration': 7206}})
+        self.bot.poll_posters()
+        self.bot.poster_executor.submit.assert_called_once_with(
+            self.provider.download, 'Matrix 1999', 7206)
 
     def test_uncertain_telegram_send_is_not_retried(self):
         self.bot.poll_posters()

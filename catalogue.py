@@ -309,6 +309,9 @@ class Catalogue(CatalogueFeatures):
                               (channel_id, message_id)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def video_duration(self, channel_id, message_id):
+        return (self.video_message(channel_id, message_id) or {}).get('duration')
+
     def queue_synopses(self, channel_id):
         with self.db:
             self.db.execute("""INSERT INTO synopsis_jobs(channel_id,message_id,film_id,title)

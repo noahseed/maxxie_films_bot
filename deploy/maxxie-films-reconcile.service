@@ -1,0 +1,20 @@
+[Unit]
+Description=Nettoyage des références Telegram supprimées du catalogue
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=maxxie-films-bot
+Group=maxxie-films-bot
+EnvironmentFile=/etc/maxxie-films-bot.env
+ExecStart=/usr/bin/python3 -B /opt/maxxie-films-bot/reconcile_catalogue.py
+StateDirectory=maxxie-films-reconcile
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=-/var/lib/maxxie-films-bot
+TimeoutStartSec=90

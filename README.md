@@ -508,6 +508,13 @@ systemctl status maxxie-films-monitor.timer
 sudo systemctl start maxxie-films-monitor.service
 ```
 
+Le minuteur `maxxie-films-reconcile.timer` vérifie les publications par lots
+toutes les cinq minutes. Il retire une fiche après trois réponses explicites
+« Post not found » espacées, si un autre aperçu du même canal fonctionne à
+chaque passage et que la publication est toujours l’unique référence de la
+fiche. Les canaux privés et les vérifications non concluantes ne déclenchent
+aucune suppression.
+
 ## Tests sur GitHub Actions
 
 Le workflow **Tests du bot** s’exécute à chaque push et pull request, et peut être

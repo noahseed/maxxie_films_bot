@@ -31,25 +31,31 @@ def movie_query(title):
     return cleaned.strip(' -[()]'), year
 
 
-def select_movie(results, query, year, require_poster=True):
+def select_movie(results, query, year, require_poster=True, allow_adjacent_year=False):
     expected = ' '.join(words(query))
-    candidates = []
+    candidates = {}
     for film in results:
         if not isinstance(film, dict) or not isinstance(film.get('id'), int) or film['id'] <= 0:
             continue
-        if year and str(film.get('release_date', ''))[:4] != year:
-            continue
-        if require_poster and not re.fullmatch(r'/[A-Za-z0-9_-]+\.jpg', film.get('poster_path') or ''):
+        release_year = str(film.get('release_date', ''))[:4]
+        if year and release_year != year and not (
+            allow_adjacent_year and re.fullmatch(r'[0-9]{4}', release_year)
+            and abs(int(release_year) - int(year)) == 1
+        ):
             continue
         score = max((SequenceMatcher(None, expected, ' '.join(words(film.get(key) or '')),
                                      autojunk=False).ratio() for key in ('title', 'original_title')), default=0)
-        if score >= 0.93:
-            candidates.append((score, film))
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    if not candidates or (len(candidates) > 1 and candidates[0][0] - candidates[1][0] < 0.03
-                          and candidates[0][1]['id'] != candidates[1][1]['id']):
+        if score >= (1 if allow_adjacent_year else 0.93):
+            previous = candidates.get(film['id'])
+            if previous is None or score > previous[0]:
+                candidates[film['id']] = (score, film)
+    ranked = sorted(candidates.values(), key=lambda item: item[0], reverse=True)
+    if not ranked or (len(ranked) > 1 and ranked[0][0] - ranked[1][0] < 0.03):
         return None
-    return candidates[0][1]
+    film = ranked[0][1]
+    if require_poster and not re.fullmatch(r'/[A-Za-z0-9_-]+\.jpg', film.get('poster_path') or ''):
+        return None
+    return film
 
 
 class TMDBPosters:
@@ -82,7 +88,26 @@ class TMDBPosters:
         finally:
             connection.close()
 
-    def lookup(self, title, require_poster=False):
+    def match_runtime(self, results, query, year, duration):
+        expected = words(query)
+        ids = {
+            film['id'] for film in results
+            if isinstance(film, dict) and type(film.get('id')) is int and film['id'] > 0
+            and str(film.get('release_date', ''))[:4] == year
+            and any(words(film.get(key) or '') == expected for key in ('title', 'original_title'))
+        }
+        if not 2 <= len(ids) <= 5:
+            return None
+        matching = []
+        for movie_id in sorted(ids):
+            movie = self.details(movie_id)
+            runtime = movie.get('runtime')
+            # Telegram fournit des secondes, TMDB des minutes.
+            if type(runtime) is int and runtime > 0 and abs(runtime * 60 - duration) <= 180:
+                matching.append(movie)
+        return matching[0] if len(matching) == 1 else None
+
+    def lookup(self, title, require_poster=False, duration=None):
         query, year = movie_query(title)
         if not query:
             return None
@@ -91,19 +116,40 @@ class TMDBPosters:
             params['primary_release_year'] = year
         try:
             result = json.loads(self._get('api.themoviedb.org', '/3/search/movie?' + urlencode(params)))
-            movie = select_movie(result.get('results', []), query, year, require_poster)
+            movie = select_movie(result.get('results', []), query, year, require_poster=False)
+            if (not movie and year and type(duration) is int and duration > 0
+                    and result.get('total_pages', 1) == 1):
+                movie = self.match_runtime(result.get('results', []), query, year, duration)
+            if not movie and year:
+                # La première en festival et la sortie publique peuvent tomber
+                # sur deux années différentes. « year » couvre les dates locales.
+                del params['primary_release_year']
+                params['year'] = year
+                alternate = json.loads(self._get('api.themoviedb.org', '/3/search/movie?' + urlencode(params)))
+                results = result.get('results', []) + alternate.get('results', [])
+                if not alternate.get('results'):
+                    del params['year']
+                    alternate = json.loads(self._get('api.themoviedb.org', '/3/search/movie?' + urlencode(params)))
+                    results += alternate.get('results', [])
+                if alternate.get('total_pages', 1) <= 1:
+                    movie = select_movie(results, query, year, require_poster=False, allow_adjacent_year=True)
         except (ValueError, AttributeError, TypeError):
             raise PosterError() from None
+        if movie and require_poster and not re.fullmatch(r'/[A-Za-z0-9_-]+\.jpg', movie.get('poster_path') or ''):
+            return None
         return movie
 
-    def synopsis(self, title):
-        movie = self.lookup(title)
-        if not movie or not isinstance(movie.get('overview'), str) or not movie['overview'].strip():
+    def synopsis(self, title, duration=None):
+        movie = self.lookup(title, duration=duration)
+        if not movie:
             return None
-        return {'id': movie['id'], 'overview': movie['overview'].strip()}
+        overview = movie.get('overview')
+        if isinstance(overview, str) and overview.strip():
+            return {'id': movie['id'], 'overview': overview.strip()}
+        return self.synopsis_exact(movie['id'])
 
-    def download(self, title):
-        movie = self.lookup(title, require_poster=True)
+    def download(self, title, duration=None):
+        movie = self.lookup(title, require_poster=True, duration=duration)
         if not movie:
             return None
         return self.download_movie(movie)
@@ -153,11 +199,11 @@ class TMDBPosters:
             return self.details(int(tmdb[1]))
         raise ValueError('Envoie un lien IMDb ou TMDB de film.')
 
-    def bundle(self, title, movie_id=None):
-        movie = self.details(movie_id) if movie_id else self.lookup(title)
+    def bundle(self, title, movie_id=None, duration=None):
+        movie = self.details(movie_id) if movie_id else self.lookup(title, duration=duration)
         if not movie:
             return None
-        if not movie_id:
+        if not movie_id and 'runtime' not in movie:
             movie = self.details(movie['id'])
         poster = self.download_movie(movie)
         return {'tmdb_id': movie['id'], 'imdb_id': movie.get('imdb_id') or '',

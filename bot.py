@@ -462,7 +462,9 @@ class Bot(CatalogueUI):
             sending = False
             try:
                 poster = future.result()
-                if not poster:
+                if self.catalogue.metadata(film_id).get('manual_cover'):
+                    self.catalogue.poster_status(channel_id, message_id, 'covered')
+                elif not poster:
                     self.catalogue.poster_status(channel_id, message_id, 'not_found')
                 elif self.catalogue.metadata(film_id).get('confirmed') and self.catalogue.metadata(film_id).get('tmdb_id') != poster.get('id'):
                     self.catalogue.poster_status(channel_id, message_id, 'queued')
@@ -477,6 +479,10 @@ class Bot(CatalogueUI):
                     if not media:
                         self.catalogue.poster_status(channel_id, message_id, 'failed')
                         return
+                    synopsis = self.catalogue.channel_synopsis(channel_id, film_id)
+                    if synopsis:
+                        media['caption'] = title + '\n\n' + synopsis
+                        media.pop('caption_entities', None)
                     # Modifier le post existant, sans publier de photo séparée.
                     self.catalogue.poster_status(channel_id, message_id, 'cover_uncertain')
                     sending = True
@@ -505,7 +511,8 @@ class Bot(CatalogueUI):
         if row:
             message_id, film_id, title = row
             exact = self.catalogue.metadata(film_id).get('tmdb_id')
-            future = self.poster_executor.submit(self.posters.download_exact, exact) if exact else self.poster_executor.submit(self.posters.download, title)
+            future = self.poster_executor.submit(self.posters.download_exact, exact) if exact else self.poster_executor.submit(
+                self.posters.download, title, self.catalogue.video_duration(self.channel_id, message_id))
             self.poster_job = (future,
                                self.channel_id, message_id, film_id, title)
 
@@ -553,7 +560,8 @@ class Bot(CatalogueUI):
         if row:
             message_id, film_id, title = row
             exact = self.catalogue.metadata(film_id).get('tmdb_id')
-            future = self.poster_executor.submit(self.posters.synopsis_exact, exact) if exact else self.poster_executor.submit(self.posters.synopsis, title)
+            future = self.poster_executor.submit(self.posters.synopsis_exact, exact) if exact else self.poster_executor.submit(
+                self.posters.synopsis, title, self.catalogue.video_duration(self.channel_id, message_id))
             self.synopsis_job = (future,
                                  self.channel_id, message_id, film_id, title)
 
@@ -583,7 +591,8 @@ class Bot(CatalogueUI):
             return
         if self.posters and chat_id not in self.random_jobs and len(self.random_jobs) < 2:
             self.random_jobs[chat_id] = ((self.poster_executor.submit(self.posters.download_exact, data['tmdb_id']) if data.get('tmdb_id') else
-                self.poster_executor.submit(self.posters.download, film[1])), film)
+                self.poster_executor.submit(self.posters.download, film[1],
+                                            self.catalogue.video_duration(self.channel_id, film[2]))), film)
         elif chat_id not in self.random_jobs:
             self.send_random(chat_id, film)
 

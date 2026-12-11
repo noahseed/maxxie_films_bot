@@ -186,7 +186,9 @@ class CatalogueUI:
         if data.get('photo_id') or poster or not self.posters or (data.get('checked') and not data.get('poster_file')):
             self.send_random(chat_id,film,poster,random=False)
         elif chat_id not in self.feature_jobs and len(self.feature_jobs)<2:
-            self.feature_jobs[chat_id]=(self.poster_executor.submit(self.posters.bundle,film[1],data.get('tmdb_id')),film,'card')
+            duration = self.catalogue.video_duration(self.channel_id, film[2])
+            future = self.poster_executor.submit(self.posters.bundle, film[1], data.get('tmdb_id'), duration)
+            self.feature_jobs[chat_id] = (future, film, 'card')
         else:
             self.send_random(chat_id,film,random=False)
 
@@ -368,5 +370,7 @@ class CatalogueUI:
         for film in rows:
             data=self.catalogue.metadata(film[0])
             if not data.get('checked'):
-                self.metadata_job=(self.poster_executor.submit(self.posters.bundle,film[1],data.get('tmdb_id')),film)
+                duration = self.catalogue.video_duration(self.channel_id, film[2])
+                future = self.poster_executor.submit(self.posters.bundle, film[1], data.get('tmdb_id'), duration)
+                self.metadata_job = (future, film)
                 break
