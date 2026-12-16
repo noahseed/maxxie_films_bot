@@ -69,6 +69,26 @@ class PosterDownloadTests(unittest.TestCase):
         self.assertIsNone(client.lookup('Matrix 1999'))
         client.details.assert_not_called()
 
+    def test_lookup_compares_durations_across_the_requested_and_adjacent_years(self):
+        client = TMDBPosters('secret', '/tmp/unused')
+        same_year = [movie(1, '2016', 'Split'), movie(2, '2016', 'Split')]
+        next_year = movie(3, '2017', 'Split')
+        too_far = movie(4, '2018', 'Split')
+        responses = [
+            json.dumps({'results': same_year}).encode(),
+            json.dumps({'results': [*same_year, next_year, too_far]}).encode(),
+        ]
+        details = {1: dict(same_year[0], runtime=121), 2: dict(same_year[1], runtime=90),
+                   3: dict(next_year, runtime=117)}
+        client.details = Mock(side_effect=details.__getitem__)
+        client._get = Mock(side_effect=responses)
+        self.assertEqual(client.lookup('Split - 2016', duration=7028)['id'], 3)
+        self.assertEqual([call.args[0] for call in client.details.call_args_list], [1, 2, 3])
+
+        details[1]['runtime'] = 118
+        client._get.side_effect = responses
+        self.assertIsNone(client.lookup('Split - 2016', duration=7028))
+
     def test_jpeg_is_downloaded_to_private_cache_and_reused(self):
         with tempfile.TemporaryDirectory() as directory:
             client = TMDBPosters('secret', directory)

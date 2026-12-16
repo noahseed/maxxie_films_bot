@@ -31,17 +31,21 @@ def movie_query(title):
     return cleaned.strip(' -[()]'), year
 
 
+def matches_year(film, year, allow_adjacent_year):
+    release_year = str(film.get('release_date', ''))[:4]
+    return not year or release_year == year or (
+        allow_adjacent_year and re.fullmatch(r'[0-9]{4}', release_year) is not None
+        and abs(int(release_year) - int(year)) == 1
+    )
+
+
 def select_movie(results, query, year, require_poster=True, allow_adjacent_year=False):
     expected = ' '.join(words(query))
     candidates = {}
     for film in results:
         if not isinstance(film, dict) or not isinstance(film.get('id'), int) or film['id'] <= 0:
             continue
-        release_year = str(film.get('release_date', ''))[:4]
-        if year and release_year != year and not (
-            allow_adjacent_year and re.fullmatch(r'[0-9]{4}', release_year)
-            and abs(int(release_year) - int(year)) == 1
-        ):
+        if not matches_year(film, year, allow_adjacent_year):
             continue
         score = max((SequenceMatcher(None, expected, ' '.join(words(film.get(key) or '')),
                                      autojunk=False).ratio() for key in ('title', 'original_title')), default=0)
@@ -93,7 +97,7 @@ class TMDBPosters:
         ids = {
             film['id'] for film in results
             if isinstance(film, dict) and type(film.get('id')) is int and film['id'] > 0
-            and str(film.get('release_date', ''))[:4] == year
+            and matches_year(film, year, allow_adjacent_year=True)
             and any(words(film.get(key) or '') == expected for key in ('title', 'original_title'))
         }
         if not 2 <= len(ids) <= 5:
@@ -117,9 +121,6 @@ class TMDBPosters:
         try:
             result = json.loads(self._get('api.themoviedb.org', '/3/search/movie?' + urlencode(params)))
             movie = select_movie(result.get('results', []), query, year, require_poster=False)
-            if (not movie and year and type(duration) is int and duration > 0
-                    and result.get('total_pages', 1) == 1):
-                movie = self.match_runtime(result.get('results', []), query, year, duration)
             if not movie and year:
                 # La première en festival et la sortie publique peuvent tomber
                 # sur deux années différentes. « year » couvre les dates locales.
@@ -131,8 +132,10 @@ class TMDBPosters:
                     del params['year']
                     alternate = json.loads(self._get('api.themoviedb.org', '/3/search/movie?' + urlencode(params)))
                     results += alternate.get('results', [])
-                if alternate.get('total_pages', 1) <= 1:
+                if result.get('total_pages', 1) <= 1 and alternate.get('total_pages', 1) <= 1:
                     movie = select_movie(results, query, year, require_poster=False, allow_adjacent_year=True)
+                    if not movie and type(duration) is int and duration > 0:
+                        movie = self.match_runtime(results, query, year, duration)
         except (ValueError, AttributeError, TypeError):
             raise PosterError() from None
         if movie and require_poster and not re.fullmatch(r'/[A-Za-z0-9_-]+\.jpg', movie.get('poster_path') or ''):
