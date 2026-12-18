@@ -20,6 +20,7 @@ HELP = ("🎬 Maxxie Films\n\n"
         "Recherche un film par son titre.\n"
         "Écris directement pour discuter avec l’IA cinéma (OpenAI).\n"
         "Les résultats ouvrent les films directement dans le canal. Bonne séance !")
+DUPLICATE_DEMO = "🧪 TEST — Doublon fictif"
 ADMIN_HELP = ("\n\nAdministration : envoie une vidéo pour la publier dans le canal "
               "avec son nom de fichier sans .mp4.")
 WEBSITE_BUTTON = {"text": "Visiter le site web", "url": "https://maxxiefilms.rondeau-cameira.fr"}
@@ -104,10 +105,19 @@ class Bot(CatalogueUI):
         post = update.get("channel_post") or update.get("edited_channel_post")
         if post:
             if post.get("chat", {}).get("type") == "channel" and post["chat"]["id"] == self.channel_id:
+                if update.get("edited_channel_post"):
+                    self.catalogue.invalidate_duplicate(self.channel_id, post["message_id"])
                 media, kind = video_media(post)
                 if media:
                     title = (post.get("caption", "").strip().split('\n', 1)[0] or
                              media.get("file_name") or f"Film {post['message_id']}")
+                    # Vérifier avant add() qui met à jour le titre d’un fichier déjà connu.
+                    existing = (self.catalogue.published_file(self.channel_id, media["file_unique_id"])
+                                or self.catalogue.published_title(self.channel_id, title))
+                    if existing and existing[2] != post["message_id"]:
+                        if update.get("channel_post"):
+                            self.notify_channel_duplicate(existing, post)
+                        return
                     film_id = self.catalogue.add(media, kind, title)
                     self.catalogue.link_channel(self.channel_id, film_id, post["message_id"])
                     self.catalogue.remember_video(self.channel_id, post)
@@ -146,6 +156,15 @@ class Bot(CatalogueUI):
             return
         if callback:
             data = callback.get("data", "")
+            if data.startswith("demo_dup:"):
+                if (chat_id == self.duplicate_recipient() and message.get("message_id")
+                        and message.get("text", "").startswith(DUPLICATE_DEMO)):
+                    self.duplicate_demo(chat_id, message["message_id"], data)
+                return
+            if data.startswith(("deldup:", "confirmdup:", "canceldup:")):
+                action, token = data.split(":", 1)
+                self.handle_duplicate_action(chat_id, message.get("message_id"), action, token)
+                return
             self.search_sessions.pop(user_id, None)
             self.catalogue.clear_contact(user_id)
             self.catalogue.clear_reply(user_id)
@@ -225,6 +244,10 @@ class Bot(CatalogueUI):
             if not title:
                 self.send(chat_id, "Telegram n’a pas fourni le nom du fichier. "
                           "Renvoie la vidéo en tant que fichier, ou indique son titre en légende.")
+                return
+            existing = self.catalogue.published_title(self.channel_id, title)
+            if existing:
+                self.show_duplicate(chat_id, *existing)
                 return
             film_id = self.catalogue.add(media, kind, title)
             origin = message.get("forward_origin", {})
@@ -434,6 +457,10 @@ class Bot(CatalogueUI):
             self.show_duplicate(chat_id, film_id, film[2], message_id)
             return
         file_id, kind, title = film
+        existing = self.catalogue.published_title(self.channel_id, title)
+        if existing:
+            self.show_duplicate(chat_id, *existing)
+            return
         sent = self.api.call("sendVideo" if kind == "video" else "sendDocument",
                              chat_id=self.channel_id, caption=title, **{kind: file_id})
         self.catalogue.link_channel(self.channel_id, film_id, sent["message_id"])
@@ -564,6 +591,98 @@ class Bot(CatalogueUI):
                 self.posters.synopsis, title, self.catalogue.video_duration(self.channel_id, message_id))
             self.synopsis_job = (future,
                                  self.channel_id, message_id, film_id, title)
+
+    def duplicate_recipient(self):
+        if self.notify_chat_id is None and len(self.admins) == 1:
+            return next(iter(self.admins))
+        return self.notify_chat_id if self.notify_chat_id in self.admins else None
+
+    def notify_channel_duplicate(self, existing, post):
+        recipient = self.duplicate_recipient()
+        if not recipient:
+            return
+        film_id, title, original_id = existing
+        new_id = post["message_id"]
+        token = self.catalogue.create_duplicate_alert(
+            recipient, self.channel_id, film_id, original_id, new_id, post.get("date", int(time.time())))
+        buttons = self.duplicate_links(original_id, new_id)
+        if token:
+            buttons.append([{"text": "Supprimer le doublon", "callback_data": "deldup:" + token}])
+        self.send(recipient,
+                  f"♻️ Doublon détecté dans le canal\n\n🎬 {title}\n\n"
+                  "La fiche existante reste au catalogue. La nouvelle publication "
+                  "est toujours visible dans le canal.",
+                  reply_markup={"inline_keyboard": buttons})
+
+    def duplicate_links(self, original_id, new_id):
+        return [
+            [{"text": "🎬 Voir la fiche existante", "url": self.film_link(original_id)}],
+            [{"text": "Voir la nouvelle publication", "url": self.film_link(new_id)}],
+        ]
+
+    @staticmethod
+    def confirmation_buttons(cancel, confirm):
+        return [
+            [{"text": "Annuler", "callback_data": cancel}],
+            [{"text": "Confirmer la suppression", "callback_data": confirm}],
+        ]
+
+    def duplicate_demo(self, chat_id, notice_id=None, action="demo_dup:start"):
+        # Simulation isolée : aucun identifiant de publication ni jeton de suppression.
+        if not chat_id or chat_id != self.duplicate_recipient():
+            return
+        buttons = [[{"text": "Supprimer le doublon", "callback_data": "demo_dup:ask"}]]
+        if action == "demo_dup:ask":
+            body = "Supprimer la nouvelle publication fictive ? La fiche originale sera conservée."
+            buttons = self.confirmation_buttons("demo_dup:cancel", "demo_dup:confirm")
+        elif action == "demo_dup:cancel":
+            body = "Suppression annulée. Les deux fiches fictives sont conservées."
+        elif action == "demo_dup:confirm":
+            body = "✅ Suppression simulée. La fiche originale fictive est conservée."
+            buttons = [[{"text": "Recommencer le test", "callback_data": "demo_dup:start"}]]
+        elif action == "demo_dup:start":
+            body = "Ce film fictif existe déjà. Tu peux tester la suppression puis choisir de confirmer ou d’annuler."
+        else:
+            return
+        text = f"{DUPLICATE_DEMO}\n\n🎬 La Lune en double — 2099\n\n{body}\n\nCe test ne modifie ni le canal ni le catalogue."
+        markup = {"inline_keyboard": buttons}
+        if notice_id is None:
+            return self.send(chat_id, text, reply_markup=markup)
+        return self.api.call("editMessageText", chat_id=chat_id, message_id=notice_id,
+                             text=text, reply_markup=markup)
+
+    def handle_duplicate_action(self, chat_id, notice_id, action, token):
+        if chat_id != self.duplicate_recipient() or not notice_id:
+            return
+        result = self.catalogue.duplicate_action(action, token, chat_id, self.channel_id)
+        if not result:
+            self.send(chat_id, "Ce bouton est expiré ou la fiche a changé. Aucune suppression effectuée.")
+            return
+        (film_id, original, duplicate), next_token = result
+        buttons = self.duplicate_links(original, duplicate)
+        if action == "deldup":
+            title = self.catalogue.get(film_id)[2]
+            text = (f"🎬 {title}\n\nSupprimer définitivement la nouvelle publication "
+                    f"nº {duplicate} du canal ?\nLa fiche originale nº {original} sera conservée.")
+            buttons.extend(self.confirmation_buttons("canceldup:" + next_token, "confirmdup:" + next_token))
+        elif action == "canceldup":
+            text = f"🎬 {self.catalogue.get(film_id)[2]}\n\nSuppression annulée. Les deux publications sont conservées."
+            buttons.append([{"text": "Supprimer le doublon", "callback_data": "deldup:" + next_token}])
+        elif action == "confirmdup":
+            try:
+                deleted = self.api.call("deleteMessage", chat_id=self.channel_id, message_id=duplicate)
+                if deleted is not True:
+                    raise TelegramError(0)
+            except TelegramError:
+                text = "Suppression non confirmée. Vérifie la nouvelle publication dans le canal."
+            else:
+                text = "✅ Doublon supprimé. La fiche existante est conservée."
+                buttons = buttons[:1]
+        try:
+            self.api.call("editMessageText", chat_id=chat_id, message_id=notice_id,
+                          text=text, reply_markup={"inline_keyboard": buttons})
+        except TelegramError:
+            self.send(chat_id, text, reply_markup={"inline_keyboard": buttons})
 
     def show_duplicate(self, chat_id, film_id, title, message_id):
         url = self.film_link(message_id)

@@ -231,13 +231,25 @@ nécessaire. L’ancienne variable `ALLOWED_USER_IDS` est ignorée. `ADMIN_USER_
 réserve uniquement les fonctions administrateur aux comptes configurés. Le bot
 doit rester administrateur du canal pour vérifier les abonnements.
 
-La détection des doublons utilise l’identifiant unique de fichier Telegram, même
-si le fichier est renommé ou envoyé comme document vidéo. Elle s’applique aux
-messages connus du bot dans le canal configuré. Deux fichiers différents portant
-le même titre ne sont pas bloqués : il peut s’agir de versions distinctes. Un
-fichier réencodé peut donc ne pas être reconnu. Si le message a été supprimé de
-Telegram, le lien peut être périmé. Les suppressions ne sont pas synchronisées
-automatiquement et nécessitent une maintenance du catalogue sur le serveur.
+Avant de publier une vidéo ou un document, le bot vérifie l’identifiant du fichier
+Telegram et compare le titre aux fiches du canal. Il ignore la casse, les accents,
+la ponctuation et les suffixes vidéo courants. Deux années différentes permettent
+de distinguer les remakes. Si une année manque, une correspondance unique sur le
+titre suffit. En cas de doublon, l’administrateur reçoit en privé un bouton vers
+la fiche existante. Pour une publication directe dans le canal, le bot
+effectue le contrôle dès réception du message. Il prévient en privé l’administrateur
+configuré par `NOTIFY_CHAT_ID`, avec un lien vers chaque publication. Le doublon
+reste visible dans Telegram sans être ajouté au catalogue. Une modification de
+légende ne déclenche pas de nouvelle alerte.
+
+Le bouton **Supprimer le doublon** ouvre une demande de confirmation avec le titre
+et les liens des deux publications. Seul **Confirmer la suppression** retire la
+nouvelle publication. **Annuler** conserve les deux messages et permet de refaire
+la demande. Chaque étape invalide les boutons précédents. Cet accès est réservé à
+l’administrateur destinataire. Le bot doit avoir le droit de supprimer des messages.
+Le bouton est à usage unique et expire 48 heures après la publication. Le bot
+refuse la suppression si le doublon a été modifié depuis l’alerte, a été indexé,
+ou si l’original n’est plus associé à la même fiche dans le catalogue.
 
 Tous les abonnés du canal peuvent utiliser le bot. Le canal public reste
 accessible selon ses propres règles Telegram.

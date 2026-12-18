@@ -5,12 +5,26 @@ import unicodedata
 import time
 import secrets
 import json
-from search import ranked_results
+from search import ranked_results, words
 
 
 def normalize(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text.casefold())
                    if not unicodedata.combining(c))
+
+
+def publication_key(title):
+    tokens = words(title.split('\n', 1)[0])
+    # Ne retirer que les suffixes techniques, jamais une partie du titre après une année.
+    while len(tokens) > 1 and tokens[-1] in {
+            'mp4', 'mkv', 'avi', 'mov', 'webm', '2160p', '1080p', '720p', '4k',
+            'vf', 'vff', 'vfi', 'vostfr', 'multi', 'bluray', 'brrip', 'webrip',
+            'webdl', 'x264', 'x265', 'h264', 'h265'}:
+        tokens.pop()
+    year = ''
+    if len(tokens) > 1 and tokens[-1].isdigit() and 1900 <= int(tokens[-1]) <= 2099:
+        year = tokens.pop()
+    return ''.join(tokens), year
 
 
 class Catalogue(CatalogueFeatures):
@@ -42,6 +56,11 @@ class Catalogue(CatalogueFeatures):
             CREATE TABLE IF NOT EXISTS video_messages (
                 channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, media TEXT NOT NULL,
                 PRIMARY KEY(channel_id,message_id));
+            CREATE TABLE IF NOT EXISTS duplicate_alerts (
+                token TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, channel_id INTEGER NOT NULL,
+                film_id INTEGER NOT NULL, original_id INTEGER NOT NULL, duplicate_id INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL, CHECK (duplicate_id > original_id),
+                UNIQUE(channel_id,duplicate_id));
             CREATE TABLE IF NOT EXISTS contact_requests (
                 user_id INTEGER PRIMARY KEY, expires_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS contact_threads (
@@ -132,6 +151,68 @@ class Catalogue(CatalogueFeatures):
             FROM films JOIN channel_films ON channel_films.film_id=films.id
             WHERE channel_films.channel_id=? AND films.unique_id=?""",
             (channel_id, unique_id)).fetchone()
+
+    def published_title(self, channel_id, title):
+        key, year = publication_key(title)
+        if not channel_id or not key:
+            return None
+        rows = self.db.execute("""SELECT f.id,f.title,c.message_id
+            FROM channel_films c JOIN films f ON f.id=c.film_id
+            WHERE c.channel_id=? ORDER BY c.message_id""", (channel_id,))
+        candidates = []
+        for row in rows:
+            other, other_year = publication_key(row[1])
+            if other != key:
+                continue
+            if year == other_year:
+                return row
+            if not year or not other_year:
+                candidates.append(row)
+        return candidates[0] if len(candidates) == 1 else None
+
+    def create_duplicate_alert(self, owner, channel, film, original, duplicate, published_at):
+        now = int(time.time())
+        expiry = min(published_at, now) + 48 * 3600
+        if duplicate <= original or expiry <= now:
+            return None
+        token = secrets.token_urlsafe(18)
+        with self.db:
+            self.db.execute("DELETE FROM duplicate_alerts WHERE expires_at<=?", (now,))
+            inserted = self.db.execute("""INSERT INTO duplicate_alerts
+                (token,owner_id,channel_id,film_id,original_id,duplicate_id,expires_at)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(channel_id,duplicate_id) DO NOTHING""",
+                (token, owner, channel, film, original, duplicate, expiry))
+            return token if inserted.rowcount else None
+
+    def invalidate_duplicate(self, channel, message):
+        with self.db:
+            self.db.execute("DELETE FROM duplicate_alerts WHERE channel_id=? AND duplicate_id=?",
+                            (channel, message))
+
+    def duplicate_action(self, action, token, owner, channel):
+        # Chaque transition invalide les anciens boutons, y compris après annulation.
+        if action not in ('deldup', 'canceldup', 'confirmdup') or ':' in token:
+            return None
+        current = token if action == 'deldup' else 'pending:' + token
+        if action == 'confirmdup':
+            statement = 'DELETE FROM duplicate_alerts'
+            params = ()
+            next_token = None
+        else:
+            next_token = secrets.token_urlsafe(18)
+            statement = 'UPDATE duplicate_alerts SET token=?'
+            params = ('pending:' + next_token if action == 'deldup' else next_token,)
+        with self.db:
+            row = self.db.execute(statement + """
+                WHERE token=? AND owner_id=? AND channel_id=? AND expires_at>?
+                AND EXISTS (SELECT 1 FROM channel_films c WHERE c.channel_id=duplicate_alerts.channel_id
+                    AND c.film_id=duplicate_alerts.film_id AND c.message_id=duplicate_alerts.original_id)
+                AND NOT EXISTS (SELECT 1 FROM channel_films c WHERE c.channel_id=duplicate_alerts.channel_id
+                    AND c.message_id=duplicate_alerts.duplicate_id)
+                RETURNING film_id,original_id,duplicate_id""",
+                params + (current, owner, channel, int(time.time()))).fetchone()
+            if row:
+                return row, next_token
 
     def link_channel(self, channel_id, film_id, message_id):
         with self.db:
