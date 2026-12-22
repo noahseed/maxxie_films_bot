@@ -1,0 +1,15 @@
+[Unit]
+Description=Déploiement contrôlé de Maxxie Films depuis GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/maxxie-films-deploy/auto_deploy.py
+StateDirectory=maxxie-films-deploy
+StateDirectoryMode=0700
+UMask=0022
+TimeoutStartSec=20min
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes

@@ -1,0 +1,10 @@
+[Unit]
+Description=Surveiller les versions validées de Maxxie Films
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=3min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

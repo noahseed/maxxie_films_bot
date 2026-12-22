@@ -293,7 +293,7 @@ Le service musical `maxxie-bot` et le service films sont indépendants :
 | Configuration secrète | `/etc/maxxie-films-bot.env` (root, mode 600) |
 | Catalogue | `maxxie_films` (PostgreSQL local, rôle `maxxie-films-bot`) |
 
-Pour chaque déploiement, transférer le commit complet dans un nouveau
+Pour une première installation ou une intervention manuelle, transférer le commit complet dans un nouveau
 répertoire, tests compris. Depuis la racine du dépôt, sous Bash :
 
 ```bash
@@ -560,6 +560,34 @@ lancé manuellement dans l’onglet Actions. Il exécute les tests unitaires ave
 Python 3.11, 3.13 et 3.14, puis la suite PostgreSQL et les tests de migration avec
 Python 3.13 et un conteneur PostgreSQL 17 isolé. Il n’utilise aucun secret Telegram,
 OpenAI ou TMDB et ne déploie rien sur le VPS.
+
+### Déploiement automatique de main
+
+Le VPS déjà configuré surveille le dépôt GitHub public toutes les trois minutes
+sans jeton. Seul le dernier commit de `main` est éligible. Une publication
+plus récente remplace celle en attente. Les quatre jobs du push doivent réussir,
+avec au moins 174 tests chacun, sans échec ni test ignoré. Le VPS récupère
+l’archive du commit exact, exécute les deux suites isolées puis revérifie
+les résultats et la branche. Une erreur de communication bloque la mise à jour.
+
+Seuls les modules Python du bot énumérés dans `deploy/auto_deploy.py` sont
+mis à jour. Si le code change, le bot redémarre avec contrôle après dix
+secondes et restauration du code précédent en cas d'échec du redémarrage.
+Les changements de `backups.py`, `monitor.py` ou `telegram_api.py`, chargés par des services root, bloquent la publication automatique et nécessitent une installation manuelle.
+La configuration, les migrations, les paquets et les unités système restent
+sous contrôle manuel. Protéger les droits d'écriture sur `main` comme un
+accès au code de production. Une copie directe dans /opt contourne ce dispositif.
+
+Sur le VPS, installer le mécanisme avec `sudo sh deploy/install-auto.sh`
+depuis une copie relue. Refaire cette étape après validation manuelle de tout
+changement de la politique de tests (workflow ou tests/run_postgres.py),
+du contrôleur ou de ses unités. Un changement du workflow ou du lanceur
+non approuvé sur le VPS bloque la publication automatique.
+
+- Journal : `sudo journalctl -u maxxie-films-deploy.service -n 40`
+- Commit validé : `sudo cat /var/lib/maxxie-films-deploy/current`
+- Pause des prochains contrôles : `sudo systemctl disable --now maxxie-films-deploy.timer`
+- Reprise : `sudo systemctl enable --now maxxie-films-deploy.timer`
 
 ### Miniatures Telegram Web (VPS Debian 13, PostgreSQL)
 
