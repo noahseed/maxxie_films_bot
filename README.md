@@ -604,7 +604,7 @@ restent silencieux. Le même résultat automatique consécutif est dédupliqué.
 Les messages non confirmés sont conservés dans le répertoire d’état du
 contrôleur et réessayés aux prochains passages. Une réponse réseau perdue
 après réception par Telegram peut entraîner un doublon.
-Les tests autonomes se lancent avec `python3 deploy/test_alerts.py`.
+Les quatre tests des alertes sont exécutés dans chaque environnement GitHub Actions et se lancent aussi avec `python3 deploy/test_alerts.py`.
 
 ### Miniatures Telegram Web (VPS Debian 13, PostgreSQL)
 

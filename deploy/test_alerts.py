@@ -56,4 +56,6 @@ class AlertTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    result = unittest.main(exit=False).result
+    if result.testsRun < 4 or result.skipped or result.expectedFailures or not result.wasSuccessful():
+        raise SystemExit("Tests des alertes incomplets ou en échec")
