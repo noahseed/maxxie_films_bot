@@ -293,18 +293,37 @@ Le service musical `maxxie-bot` et le service films sont indépendants :
 | Configuration secrète | `/etc/maxxie-films-bot.env` (root, mode 600) |
 | Catalogue | `maxxie_films` (PostgreSQL local, rôle `maxxie-films-bot`) |
 
-Depuis votre ordinateur, copier le code :
+Pour chaque déploiement, transférer le commit complet dans un nouveau
+répertoire, tests compris. Depuis la racine du dépôt, sous Bash :
 
 ```bash
-ssh debian@maxxie432.rondeau-cameira.fr 'mkdir -p ~/maxxie-films-bot/deploy'
-scp database.py migrate_postgres.py bot.py catalogue.py search.py telegram_api.py openai_api.py posters.py backups.py debian@maxxie432.rondeau-cameira.fr:~/maxxie-films-bot/
-scp deploy/* debian@maxxie432.rondeau-cameira.fr:~/maxxie-films-bot/deploy/
+set -eo pipefail
+git archive HEAD | ssh debian@maxxie432.rondeau-cameira.fr '
+  set -eu
+  release=$(mktemp -d)
+  trap "rm -rf -- $release" EXIT
+  cd "$release"
+  tar xf -
+  sudo sh deploy/install.sh
+'
 ```
 
-Puis sur le VPS :
+Le script teste la copie exacte à installer sous un compte sans privilèges,
+sans réseau et avec une base PostgreSQL temporaire privée. Chaque mode
+(SQLite puis PostgreSQL) doit exécuter au moins 174 tests. Un échec, un test
+ignoré, un échec attendu ou un contrôle interrompu bloque la copie vers
+`/opt` et la mise à jour des unités systemd. Une première installation
+prépare les dépendances système avant les tests.
+
+Pour vérifier uniquement une copie sur le VPS, lancer
+`sudo sh deploy/install.sh --check-only` à sa racine. Toujours passer par
+l’installateur. Une copie directe vers `/opt` contourne les contrôles.
+Pour une mise à jour du bot, le redémarrer uniquement après succès de
+l’installation avec `sudo systemctl restart maxxie-films-bot`.
+
+Lors de la première installation, poursuivre sur le VPS après succès :
 
 ```bash
-sudo sh ~/maxxie-films-bot/deploy/install.sh
 sudo python3 /opt/maxxie-films-bot/configure.py
 sudo systemctl enable --now maxxie-films-bot
 sudo systemctl status maxxie-films-bot

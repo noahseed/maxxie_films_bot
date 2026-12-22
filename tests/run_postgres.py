@@ -29,10 +29,15 @@ def test_connection(target):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--backend', choices=('sqlite', 'postgres'), default='postgres')
+    parser.add_argument('--minimum', type=int, default=1)
     args = parser.parse_args()
     # Les migrations utilisent PostgreSQL même lorsque le catalogue utilise SQLite.
     backend = patch('catalogue.connect', side_effect=test_connection) if args.backend == 'postgres' else nullcontext()
     with backend:
         suite = unittest.defaultTestLoader.discover(str(Path(__file__).parent), pattern='test_*.py')
         result = unittest.TextTestRunner(verbosity=2).run(suite)
-    raise SystemExit(not result.wasSuccessful() or bool(result.skipped) or not result.testsRun)
+    if result.testsRun < args.minimum:
+        raise SystemExit(f'Suite incomplète ({result.testsRun} tests sur {args.minimum} requis)')
+    if result.skipped or result.expectedFailures:
+        raise SystemExit('Tests ignorés ou échecs attendus détectés')
+    raise SystemExit(not result.wasSuccessful())
