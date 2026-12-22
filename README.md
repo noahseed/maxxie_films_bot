@@ -417,8 +417,15 @@ TEST_POSTGRES_DSN='postgresql:///maxxie_films_test?host=/var/run/postgresql' \
 
 ## Vérification locale
 
+Sous Ubuntu 26.04, lancer la suite complète depuis la racine du dépôt.
+Le premier lancement télécharge les paquets Ubuntu dans `.venv/local-tests`
+sans installation système. Chaque commande démarre une base PostgreSQL
+temporaire accessible uniquement par socket privé, puis la supprime.
+Les deux modes exécutent les migrations et échouent si un test est ignoré.
+
 ```bash
-python3 -m unittest discover -s tests -v
+./tests/local.sh            # Catalogue SQLite
+./tests/local.sh postgres   # Catalogue PostgreSQL
 ```
 
 Les tests utilisent des réponses simulées et n’envoient aucun message Telegram.
