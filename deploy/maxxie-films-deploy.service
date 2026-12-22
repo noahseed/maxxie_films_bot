@@ -5,6 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/maxxie-films-bot.env
+ExecStopPost=-/usr/bin/python3 -IB /usr/local/lib/maxxie-films-deploy/alerts.py
 ExecStart=/usr/bin/python3 -IB /usr/local/lib/maxxie-films-deploy/auto_deploy.py
 StateDirectory=maxxie-films-deploy
 StateDirectoryMode=0700

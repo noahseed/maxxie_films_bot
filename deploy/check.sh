@@ -21,5 +21,8 @@ trap cleanup EXIT
 export TEST_POSTGRES_DSN="postgresql:///postgres?host=$work"
 for backend in sqlite postgres; do
     echo "Tests du catalogue ($backend)"
-    python3 -B -W error::ResourceWarning tests/run_postgres.py --backend "$backend" --minimum 174
+    python3 -B -W error::ResourceWarning tests/run_postgres.py --backend "$backend" --minimum 174 || {
+        if [ "$backend" = sqlite ]; then exit 41; fi
+        exit 42
+    }
 done

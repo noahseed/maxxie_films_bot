@@ -589,6 +589,23 @@ non approuvé sur le VPS bloque la publication automatique.
 - Pause des prochains contrôles : `sudo systemctl disable --now maxxie-films-deploy.timer`
 - Reprise : `sudo systemctl enable --now maxxie-films-deploy.timer`
 
+### Alertes privées de déploiement
+
+Le contrôleur utilise le jeton du bot, indépendamment de son processus.
+Il écrit uniquement à l’administrateur désigné par `NOTIFY_CHAT_ID`, ou à
+l’unique administrateur de `ADMIN_USER_IDS` si la destination est absente.
+Avec plusieurs administrateurs, configurer un identifiant privé positif
+appartenant à cette liste dans /etc/maxxie-films-bot.env.
+
+Le résultat indique le motif en cas de problème et, pour les publications
+automatiques, le commit et le lien GitHub lorsqu’ils sont disponibles.
+Les contrôles en cours, les passages sans changement et `--check-only`
+restent silencieux. Le même résultat automatique consécutif est dédupliqué.
+Les messages non confirmés sont conservés dans le répertoire d’état du
+contrôleur et réessayés aux prochains passages. Une réponse réseau perdue
+après réception par Telegram peut entraîner un doublon.
+Les tests autonomes se lancent avec `python3 deploy/test_alerts.py`.
+
 ### Miniatures Telegram Web (VPS Debian 13, PostgreSQL)
 
 Après installation, renseigner dans /etc/maxxie-films-thumbnails.env

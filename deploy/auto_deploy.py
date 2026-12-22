@@ -9,10 +9,14 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import sys
 from urllib.request import urlopen
 
 REPO = "noahseed/maxxie_films_bot"
 BASE = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE))
+import alerts
+
 APP = Path("/opt/maxxie-films-bot")
 STATE = Path("/var/lib/maxxie-films-deploy")
 SERVICE = "maxxie-films-bot.service"
@@ -38,22 +42,50 @@ def head():
     return sha
 
 
-def approved(sha):
+class Blocked(Exception):
+    pass
+
+
+class DeploymentFailed(Exception):
+    pass
+
+
+def approved(sha, event):
     runs = api("actions/workflows/tests.yml/runs?branch=main&event=push&head_sha=" + sha)["workflow_runs"]
     if not runs:
         return False
     run = max(runs, key=lambda r: r["id"])
-    if not (run["head_sha"] == sha and run["head_branch"] == "main" and
-            run["event"] == "push" and run["status"] == "completed" and
-            run["conclusion"] == "success" and run["head_repository"]["full_name"] == REPO):
+    event["run"] = f"{int(run['id'])}/{int(run['run_attempt'])}"
+    if run["status"] != "completed":
         return False
+    if not (run["head_sha"] == sha and run["head_branch"] == "main" and
+            run["event"] == "push" and run["head_repository"]["full_name"] == REPO):
+        raise Blocked("La validation GitHub ne correspond pas au commit de main.")
+    if run["conclusion"] != "success":
+        reasons = {"failure": "Échec des contrôles GitHub Actions.",
+                   "cancelled": "Exécution GitHub Actions annulée.",
+                   "timed_out": "Délai dépassé sur GitHub Actions.",
+                   "skipped": "Contrôles GitHub Actions ignorés."}
+        reason = reasons.get(run["conclusion"], "Validation GitHub Actions refusée.")
+        if run["conclusion"] == "failure":
+            try:
+                jobs = api(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+                failed = sorted(j["name"] for j in jobs if j["name"] in JOBS and j["conclusion"] != "success")
+                if failed:
+                    reason += " " + ", ".join(failed)
+            except (OSError, KeyError, ValueError):
+                pass
+        raise Blocked(reason)
     data = api(f"actions/runs/{run['id']}/jobs?per_page=100")
     jobs = data["jobs"]
-    return (len(jobs) == data["total_count"] == 4 and {j["name"] for j in jobs} == JOBS and
-            all(j["head_sha"] == sha and j["run_attempt"] == run["run_attempt"] and
+    if len(jobs) != 4 or data["total_count"] != 4 or {j["name"] for j in jobs} != JOBS:
+        raise Blocked("Les quatre environnements GitHub requis ne sont pas tous validés.")
+    for j in jobs:
+        if not (j["head_sha"] == sha and j["run_attempt"] == run["run_attempt"] and
                 j["status"] == "completed" and j["conclusion"] == "success" and
-                any(s["name"] == STEP and s["conclusion"] == "success" for s in j["steps"])
-                for j in jobs))
+                any(s["name"] == STEP and s["conclusion"] == "success" for s in j["steps"])):
+            raise Blocked("Tests absents ou non validés sur " + j["name"] + ".")
+    return True
 
 
 def prepare(sha, folder):
@@ -78,7 +110,7 @@ def prepare(sha, folder):
             raise ValueError(name)
     for name, reference in POLICY.items():
         if (folder / name).read_bytes() != (BASE / reference).read_bytes():
-            raise ValueError("Contrôle à revalider manuellement : " + name)
+            raise Blocked("Contrôle à revalider manuellement : " + name)
     folder.chmod(0o755)
     subprocess.run(["systemd-run", "--quiet", "--wait", "--pipe", "--collect",
                     "--working-directory=" + str(folder), "-p", "User=nobody",
@@ -106,7 +138,7 @@ def deploy(sha, folder):
     changed = [name for name in FILES if (folder / name).read_bytes() != (APP / name).read_bytes()]
     protected = {"backups.py", "monitor.py", "telegram_api.py"}.intersection(changed)
     if protected:
-        raise ValueError(f"Modules utilisés par root à valider manuellement : {sorted(protected)}")
+        raise Blocked(f"Modules utilisés par root à valider manuellement : {sorted(protected)}")
     if changed:
         with tempfile.TemporaryDirectory(dir=STATE) as backup:
             for name in changed:
@@ -115,34 +147,73 @@ def deploy(sha, folder):
                 for name in changed:
                     replace(folder / name, APP / name)
                 restart()
-            except Exception:
-                for name in changed:
-                    replace(Path(backup) / name, APP / name)
-                restart()
-                raise
+            except Exception as exc:
+                cause = "Redémarrage du bot impossible" if isinstance(exc, subprocess.CalledProcessError) else "Échec de copie du code"
+                try:
+                    for name in changed:
+                        replace(Path(backup) / name, APP / name)
+                    restart()
+                except Exception as rollback:
+                    raise DeploymentFailed(cause + ". Restauration non confirmée, vérifier le bot.") from rollback
+                raise DeploymentFailed(cause + ". Code précédent restauré et bot actif.") from exc
     tmp = STATE / "current.tmp"
     tmp.write_text(sha)
     tmp.replace(STATE / "current")
     print(f"Version validée {sha}, modules mis à jour : {len(changed)}")
+    return len(changed)
+
+
+def check(event):
+    event["phase"] = "lecture de main sur GitHub"
+    sha = event["sha"] = head()
+    current = STATE / "current"
+    if current.exists() and current.read_text() == sha:
+        return
+    event["phase"] = "vérification de GitHub Actions"
+    if not approved(sha, event):
+        print("En attente des quatre validations GitHub pour", sha)
+        return
+    with tempfile.TemporaryDirectory(dir="/run") as tmp:
+        folder = Path(tmp)
+        event["phase"] = "récupération ou vérification de l’archive"
+        try:
+            prepare(sha, folder)
+        except subprocess.CalledProcessError as exc:
+            backend = {41: "SQLite", 42: "PostgreSQL"}.get(exc.returncode)
+            if backend:
+                raise Blocked(f"Suite {backend} du VPS en échec, ignorée ou incomplète.") from exc
+            raise Blocked("Impossible de terminer le contrôle isolé du VPS.") from exc
+        event["phase"] = "contrôle final sur GitHub"
+        if not approved(sha, event):
+            raise Blocked("La validation GitHub a changé pendant les tests.")
+        if head() != sha:
+            raise Blocked("Un commit plus récent a remplacé cette version.")
+        event["phase"] = "installation sur le VPS"
+        count = deploy(sha, folder)
+    return (f"{count} module(s) mis à jour. Bot redémarré et actif." if count
+            else "Version validée. Code du bot déjà à jour, sans redémarrage.")
 
 
 def main():
-    with open("/run/maxxie-films-deploy.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        sha = head()
-        current = STATE / "current"
-        if current.exists() and current.read_text() == sha:
-            return
-        if not approved(sha):
-            print("En attente des quatre validations GitHub pour", sha)
-            return
-        with tempfile.TemporaryDirectory(dir="/run") as tmp:
-            folder = Path(tmp)
-            prepare(sha, folder)
-            if approved(sha) and head() == sha:
-                deploy(sha, folder)
-            else:
-                print("Validation ou branche modifiée, publication annulée.")
+    event = {"phase": "verrouillage du déploiement"}
+    try:
+        with open("/run/maxxie-films-deploy.lock", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return  # Un autre passage traite déjà la version.
+            reason = check(event)
+    except Blocked as exc:
+        print("Publication bloquée", exc)
+        alerts.record("blocked", str(exc), event.get("sha", ""), event.get("run", ""))
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, DeploymentFailed) else (
+            f"Erreur pendant la phase de {event['phase']} ({type(exc).__name__}).")
+        alerts.record("failed", reason, event.get("sha", ""), event.get("run", ""))
+        raise
+    else:
+        if reason:
+            alerts.record("ok", reason, event["sha"], event["run"])
 
 
 if __name__ == "__main__":
