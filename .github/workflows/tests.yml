@@ -10,27 +10,17 @@ permissions:
 
 jobs:
   python:
-    name: Python ${{ matrix.python-version }}
+    name: Python ${{ matrix.python-version }} / ${{ matrix.backend }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
+        backend: [sqlite]
         python-version: ['3.11', '3.13', '3.14']
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Tests unitaires
-        run: python -W error::ResourceWarning -m unittest discover -s tests -v
-
-  postgres:
-    name: PostgreSQL 17 / Python 3.13
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+        include:
+          - python-version: '3.13'
+            backend: postgres
     services:
       postgres:
         image: postgres:17
@@ -53,8 +43,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
-      - name: Installer le pilote PostgreSQL
-        run: python -m pip install 'psycopg[binary]>=3.2,<4'
-      - name: Tests du bot et migrations sur PostgreSQL
-        run: python -W error::ResourceWarning tests/run_postgres.py
+          python-version: ${{ matrix.python-version }}
+      - name: Installer les dépendances des tests
+        run: python -m pip install 'psycopg[binary]>=3.2,<4' 'Telethon==1.40.0' 'Pillow>=11.3,<13'
+      - name: Tests du bot, des miniatures et des migrations
+        run: python -W error::ResourceWarning tests/run_postgres.py --backend ${{ matrix.backend }}

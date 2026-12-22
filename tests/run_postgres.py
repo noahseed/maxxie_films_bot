@@ -1,4 +1,6 @@
 """Exécuter les tests du bot dans des schémas PostgreSQL isolés (base de test)."""
+import argparse
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import sys
@@ -25,7 +27,12 @@ def test_connection(target):
 
 
 if __name__ == '__main__':
-    with patch('catalogue.connect', side_effect=test_connection):
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--backend', choices=('sqlite', 'postgres'), default='postgres')
+    args = parser.parse_args()
+    # Les migrations utilisent PostgreSQL même lorsque le catalogue utilise SQLite.
+    backend = patch('catalogue.connect', side_effect=test_connection) if args.backend == 'postgres' else nullcontext()
+    with backend:
         suite = unittest.defaultTestLoader.discover(str(Path(__file__).parent), pattern='test_*.py')
-        result = unittest.TextTestRunner(verbosity=1).run(suite)
-    raise SystemExit(not result.wasSuccessful())
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+    raise SystemExit(not result.wasSuccessful() or bool(result.skipped) or not result.testsRun)
