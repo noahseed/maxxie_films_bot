@@ -534,3 +534,26 @@ lancé manuellement dans l’onglet Actions. Il exécute les tests unitaires ave
 Python 3.11, 3.13 et 3.14, puis la suite PostgreSQL et les tests de migration avec
 Python 3.13 et un conteneur PostgreSQL 17 isolé. Il n’utilise aucun secret Telegram,
 OpenAI ou TMDB et ne déploie rien sur le VPS.
+
+### Miniatures Telegram Web (VPS Debian 13, PostgreSQL)
+
+Après installation, renseigner dans /etc/maxxie-films-thumbnails.env
+(root, mode 0600) les variables TELEGRAM_API_ID, TELEGRAM_API_HASH et
+THUMBNAIL_CHANNEL_ID (identifiant numérique négatif correspondant au canal
+CHANNEL_ID du bot). Activer avec
+`sudo systemctl enable --now maxxie-films-thumbnails.timer`.
+Les secrets restent hors du dépôt.
+
+Chaque minute après la fin du passage précédent, le service prend jusqu’à
+cinq vidéos dont la jaquette est confirmée, y compris les ajouts directs.
+Au premier lancement sans historique, il vérifie aussi les anciennes fiches.
+Il utilise la couverture Telegram, vérifie la miniature et, si nécessaire,
+retransfère la vidéo sans réencodage pour modifier la publication existante.
+Prévoir deux fois la taille en trafic, et la taille du fichier plus 1 Gio
+libre sur /var/cache. Limite de 2 000 Mio par vidéo. Les fiches sans jaquette
+confirmée restent en attente. Les erreurs sont réessayées après une heure.
+Consulter `journalctl -u maxxie-films-thumbnails.service`.
+Le suivi par canal, message et film est dans
+/var/lib/maxxie-films-thumbnails/state.json. Pour suspendre les prochains
+passages, arrêter le timer. Le mode --check NUMERO vérifie une fiche seule
+sans modifier Telegram ni le suivi.

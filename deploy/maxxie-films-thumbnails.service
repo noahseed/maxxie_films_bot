@@ -1,0 +1,23 @@
+[Unit]
+Description=Miniatures Telegram Web de Maxxie Films
+After=network-online.target postgresql.service
+ConditionPathExists=/etc/maxxie-films-thumbnails.env
+
+[Service]
+Type=oneshot
+User=maxxie-films-bot
+WorkingDirectory=/opt/maxxie-films-bot
+EnvironmentFile=/etc/maxxie-films-bot.env
+EnvironmentFile=/etc/maxxie-films-thumbnails.env
+ExecStart=/usr/bin/python3 -B thumbnails.py
+TimeoutStartSec=3h
+StateDirectory=maxxie-films-thumbnails
+StateDirectoryMode=0700
+CacheDirectory=maxxie-films-thumbnails
+CacheDirectoryMode=0700
+Environment=TMPDIR=/var/cache/maxxie-films-thumbnails
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
